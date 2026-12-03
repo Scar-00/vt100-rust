@@ -133,9 +133,14 @@ impl Row {
     }
 
     /// Like [`Self::resize`], but never decreases the size of the row.
+    ///
+    /// Keeps the `wrapped` flag: this pads a trimmed scrollback row back out
+    /// to the grid width, and the text still continues on the next row.
     pub fn grow(&mut self, len: u16, cell: crate::Cell) {
         if self.cells.len() < usize::from(len) {
+            let wrapped = self.wrapped;
             self.grow_unchecked(len, cell);
+            self.wrapped = wrapped;
         }
     }
 
@@ -161,6 +166,25 @@ impl Row {
             .count();
         self.cells.truncate(self.cells.len() - excess);
         self.cells.shrink_to_fit();
+    }
+
+    /// Builds a row from cells laid out by reflow. `cells` may be shorter
+    /// than the grid, like a trimmed scrollback row; screen rows have to be
+    /// grown to the full width.
+    pub fn from_cells(cells: Vec<crate::Cell>, wrapped: bool) -> Self {
+        Self { cells, wrapped }
+    }
+
+    /// Takes the cells out of the row, for reflow.
+    pub fn into_cells(self) -> Vec<crate::Cell> {
+        self.cells
+    }
+
+    /// Returns whether the row has nothing to show and does not continue onto
+    /// the next row.
+    pub fn is_blank(&self) -> bool {
+        !self.wrapped
+            && self.cells.iter().all(|c| *c == crate::cell::Cell::DEFAULT)
     }
 
     pub fn wrap(&mut self, wrap: bool) {

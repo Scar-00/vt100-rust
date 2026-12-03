@@ -1,5 +1,31 @@
 # Changelog
 
+## pyonji fork (based on 0.18.1)
+
+Vendored into pyonji and wired in with `[patch.crates-io]`.
+
+### Added
+
+* Line reflow: changing the width of the primary screen rewraps
+  soft-wrapped lines in the screen and scrollback (`Grid::reflow`). The
+  cursor and saved cursor keep their place in the text, and the cursor keeps
+  its distance from the bottom of the screen. Height-only resizes and the
+  alternate screen behave as before.
+
+### Changed
+
+* `Row::grow` keeps the `wrapped` flag, so scrolling back no longer forgets
+  which scrollback rows wrap.
+
+### Known limitations
+
+* When reflow moves a wide character to the next row because one column was
+  left, that row stays marked as wrapped so the line holds together. Upstream
+  never wraps rows that way, so `contents_formatted` can't reproduce that row
+  exactly. (pyonji doesn't use `contents_formatted`.)
+* Lines that vt100 itself wrapped at a wide character aren't marked as
+  wrapped (tmux behaviour, unchanged), so reflow treats them as two lines.
+
 ## [0.18.1] - 2026-10-19
 
 ### Fixed

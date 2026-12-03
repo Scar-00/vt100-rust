@@ -86,6 +86,17 @@ impl Grid {
             return;
         }
 
+        // Only the primary screen (the grid with scrollback) reflows. The
+        // alternate screen belongs to full-screen programs, which redraw
+        // themselves after a resize anyway.
+        if size.cols() != self.size.cols()
+            && self.scrollback.is_some()
+            && !self.rows.is_empty()
+        {
+            self.reflow(size, on_row);
+            return;
+        }
+
         // xterm always resets the scroll region and scrollback offset when the
         // screen is resized.
         self.scroll_top = 0;
@@ -168,6 +179,157 @@ impl Grid {
         debug_assert!(self.pos.col < self.size.cols());
         debug_assert!(self.saved_pos.row < self.size.rows());
         debug_assert!(self.saved_pos.col < self.size.cols());
+    }
+
+    /// Resizes the grid to a new width by rewrapping soft-wrapped lines, in
+    /// both the scrollback and the screen.
+    ///
+    /// Rows joined by the `wrapped` flag form one logical line. Each line is
+    /// laid out again at the new width; wide characters that would straddle
+    /// the right edge move to the next row. The cursor and saved cursor keep
+    /// their place in the text. The screen is then positioned so the cursor
+    /// keeps its distance from the bottom, as a height-only resize does, and
+    /// everything above the screen becomes scrollback.
+    fn reflow<F>(&mut self, size: Size, mut on_row: F)
+    where
+        F: FnMut(&crate::row::Row),
+    {
+        let Some(mut scrollback) = self.scrollback.take() else {
+            return;
+        };
+        let old = self.size;
+        let old_cols = usize::from(old.cols());
+        let new_height = usize::from(size.rows());
+
+        // Rows an unbounded scrollback would hold but ours dropped. A
+        // height-only resize pulls these back as blank rows when the screen
+        // grows, so a screenful of them takes part in the reflow too.
+        let lost = scrollback.unbounded_len - scrollback.rows.len();
+        let virtual_rows = lost.min(new_height);
+        let lost = lost - virtual_rows;
+        let below_cursor = usize::from(old.rows() - 1 - self.pos.row);
+        let scrollback_len = virtual_rows + scrollback.rows.len();
+        let cursor = (
+            scrollback_len + usize::from(self.pos.row),
+            usize::from(self.pos.col),
+        );
+        let saved = (
+            scrollback_len + usize::from(self.saved_pos.row),
+            usize::from(self.saved_pos.col),
+        );
+
+        let old_rows: Vec<crate::row::Row> =
+            core::iter::repeat_with(|| crate::row::Row::new(old.cols()))
+                .take(virtual_rows)
+                .chain(scrollback.rows.drain(..))
+                .chain(self.rows.drain(..))
+                .collect();
+        let num_old_rows = old_rows.len();
+
+        let mut layout = Reflow::new(size.cols());
+        let mut old_rows = old_rows.into_iter().enumerate().peekable();
+        while let Some((i, row)) = old_rows.next() {
+            let wrapped = row.wrapped() && i + 1 < num_old_rows;
+            let mut cells = row.into_cells();
+            if wrapped {
+                // Scrollback rows are trimmed when stored; pad a wrapped one
+                // back out so it contributes its full width.
+                cells.resize(old_cols, crate::Cell::new());
+                // A wide character that didn't fit in the last column left
+                // that column blank and moved to the next row. The blank is
+                // padding, not text.
+                let next_starts_wide = old_rows
+                    .peek()
+                    .and_then(|(_, next)| next.get(0))
+                    .is_some_and(crate::Cell::is_wide);
+                if next_starts_wide
+                    && cells.last() == Some(&crate::cell::Cell::DEFAULT)
+                {
+                    cells.pop();
+                }
+            } else {
+                cells.truncate(old_cols);
+                let content = cells
+                    .iter()
+                    .rposition(|c| *c != crate::cell::Cell::DEFAULT)
+                    .map_or(0, |last| last + 1);
+                cells.truncate(content);
+            }
+            let marks = [cursor, saved].map(|(row, col)| (row == i).then_some(col));
+            layout.push(cells, marks, !wrapped);
+        }
+
+        let Reflow {
+            rows: mut new_rows,
+            marks: [new_cursor, new_saved],
+            ..
+        } = layout;
+        // Every old row, the cursor's included, lands in some line.
+        let (cursor_row, cursor_col) = new_cursor.unwrap_or_default();
+        let (saved_row, saved_col) = new_saved.unwrap_or_default();
+
+        // Keep the cursor's distance from the bottom of the screen, losing
+        // blank rows below it first when the screen gets shorter.
+        let below = if size.rows() < old.rows() {
+            below_cursor.saturating_sub(usize::from(old.rows() - size.rows()))
+        } else {
+            below_cursor
+        }
+        .min(new_height - 1);
+        let mut bottom = cursor_row + below;
+        // Text below the cursor stays on screen if the cursor can stay too.
+        if let Some(last) = new_rows.iter().rposition(|r| !r.is_blank()) {
+            bottom = bottom.max(last).min(cursor_row + new_height - 1);
+        }
+        let top = (bottom + 1).saturating_sub(new_height);
+        let end = top + new_height;
+        new_rows.truncate(end);
+        new_rows.resize_with(end, || crate::row::Row::new(size.cols()));
+        let mut screen = new_rows.split_off(top);
+        // Reflow leaves rows only as long as their text; screen rows are
+        // always the full width.
+        for row in &mut screen {
+            row.grow(size.cols(), crate::Cell::new());
+        }
+        // Blank rows each stay one row, so the virtual ones are still first.
+        // Those not on screen go back to being virtual.
+        new_rows.drain(..virtual_rows.min(top));
+
+        let overflow = new_rows.len().saturating_sub(scrollback.capacity);
+        for row in new_rows.drain(..overflow) {
+            on_row(&row);
+        }
+        scrollback.rows.extend(new_rows.into_iter().map(|mut row| {
+            row.trim();
+            row
+        }));
+        scrollback.unbounded_len = lost + top;
+        scrollback.offset = 0;
+        self.scrollback = Some(scrollback);
+        self.rows = screen;
+        if let Some(row) = self.rows.last_mut() {
+            // The last row is maintained to always be a valid row
+            row.wrap(false);
+        }
+
+        let to_u16 = |n: usize| u16::try_from(n).unwrap_or(u16::MAX);
+        // `cursor_col` can equal the width: a wrap is pending, exactly as it
+        // was before the resize.
+        self.pos = Pos {
+            row: to_u16(cursor_row - top),
+            col: to_u16(cursor_col),
+        };
+        self.saved_pos = Pos {
+            row: to_u16(saved_row.saturating_sub(top).min(new_height - 1)),
+            col: to_u16(saved_col).min(size.cols() - 1),
+        };
+        self.scroll_top = 0;
+        self.scroll_bottom = size.rows() - 1;
+        self.size = size;
+
+        debug_assert_eq!(self.rows.len(), new_height);
+        debug_assert!(self.pos.row < self.size.rows());
+        debug_assert!(self.pos.col <= self.size.cols());
     }
 
     pub fn pos(&self) -> Pos {
@@ -921,6 +1083,194 @@ impl Grid {
     }
 }
 
+/// Lays logical lines out into rows of a new width, for [`Grid::reflow`].
+///
+/// Old rows are fed in one at a time and copied straight into new rows, so
+/// a long line is never gathered into one buffer.
+struct Reflow {
+    cols: usize,
+    rows: Vec<crate::row::Row>,
+    /// The new row being filled.
+    row: Vec<crate::Cell>,
+    /// Where the cursor and saved cursor landed: (row, col) in `rows`.
+    marks: [Option<(usize, usize)>; 2],
+}
+
+impl Reflow {
+    fn new(cols: u16) -> Self {
+        Self {
+            cols: usize::from(cols),
+            rows: Vec::new(),
+            row: Vec::new(),
+            marks: [None, None],
+        }
+    }
+
+    /// Ends the new row being filled.
+    fn push_row(&mut self, wrapped: bool) {
+        let mut cells = core::mem::take(&mut self.row);
+        // A wrapped row has to end in text: that's what makes a terminal
+        // wrap, so it's the only kind of wrapped row that can be reproduced
+        // (`contents_formatted`) or produced by writing text. Wrapping at a
+        // gap in the line turns its last blank into a space, which looks the
+        // same and copies the same.
+        if wrapped {
+            if let Some(last) = cells.last_mut() {
+                if !last.has_contents() && !last.is_wide_continuation() {
+                    let attrs = *last.attrs();
+                    last.set(' ', attrs);
+                }
+            }
+        }
+        // Not padded to the full width: rows that end up in the scrollback
+        // are stored trimmed, so only the screen rows get padded, at the end.
+        self.rows.push(crate::row::Row::from_cells(cells, wrapped));
+    }
+
+    /// Records a cursor at `col` in the new row being filled.
+    fn mark(&mut self, which: usize, col: usize) {
+        self.marks[which] = Some((self.rows.len(), col));
+    }
+
+    /// Appends the cells of one old row to the current line; `last` ends
+    /// the line. `marks` are the cursors' columns in this old row, which may
+    /// lie past its (trimmed) end.
+    fn push(
+        &mut self,
+        mut cells: Vec<crate::Cell>,
+        marks: [Option<usize>; 2],
+        last: bool,
+    ) {
+        let len = cells.len();
+        if self.cols < 2 {
+            self.push_one_column(&cells, marks);
+        } else {
+            // Blank broken halves of wide characters, keeping their colors,
+            // so every wide cell left is followed by its continuation.
+            let mut i = 0;
+            while i < len {
+                let cell = &cells[i];
+                if cell.is_wide()
+                    && cells
+                        .get(i + 1)
+                        .is_some_and(crate::Cell::is_wide_continuation)
+                {
+                    i += 2;
+                    continue;
+                }
+                if cell.is_wide() || cell.is_wide_continuation() {
+                    let attrs = *cell.attrs();
+                    cells[i].clear(attrs);
+                }
+                i += 1;
+            }
+
+            if last && self.row.is_empty() && len <= self.cols {
+                // The usual case, a line ending in a row that fits: use the
+                // old row's buffer as is.
+                for (which, mark) in marks.into_iter().enumerate() {
+                    if let Some(col) = mark.filter(|&col| col < len) {
+                        self.mark(which, col);
+                    }
+                }
+                self.row = cells;
+            } else {
+                self.copy(&cells, marks);
+            }
+        }
+
+        // A cursor past the end of the text keeps its distance from it, up
+        // to the last column. Right after a full row, the wrap is pending.
+        for (which, mark) in marks.into_iter().enumerate() {
+            let Some(col) = mark.filter(|&col| col >= len) else {
+                continue;
+            };
+            let extra = if last { col - len } else { 0 };
+            let col = self.row.len() + extra;
+            let col = if col == self.cols && extra == 0 {
+                col
+            } else {
+                col.min(self.cols - 1)
+            };
+            self.mark(which, col);
+        }
+        if last {
+            self.push_row(false);
+        }
+    }
+
+    /// Copies cells into new rows, wrapping as they fill. A row that would
+    /// end on the first half of a wide character ends one column early.
+    fn copy(&mut self, cells: &[crate::Cell], marks: [Option<usize>; 2]) {
+        let len = cells.len();
+        let mut start = 0;
+        while start < len {
+            if self.row.len() == self.cols {
+                self.push_row(true);
+            }
+            if self.row.capacity() == 0 {
+                self.row.reserve_exact(self.cols);
+            }
+            let space = self.cols - self.row.len();
+            let mut end = start + space.min(len - start);
+            if end < len && cells[end - 1].is_wide() {
+                end -= 1;
+                if end == start {
+                    // Only one column left, and a wide character next.
+                    self.push_row(true);
+                    continue;
+                }
+            }
+            for (which, mark) in marks.into_iter().enumerate() {
+                if let Some(col) = mark.filter(|col| (start..end).contains(col))
+                {
+                    self.mark(which, self.row.len() + col - start);
+                }
+            }
+            self.row.extend_from_slice(&cells[start..end]);
+            start = end;
+        }
+    }
+
+    /// [`Self::copy`] for a one-column grid, where wide characters can't
+    /// fit at all and are dropped.
+    fn push_one_column(
+        &mut self,
+        cells: &[crate::Cell],
+        marks: [Option<usize>; 2],
+    ) {
+        let len = cells.len();
+        let mut i = 0;
+        while i < len {
+            let cell = &cells[i];
+            let paired = cell.is_wide()
+                && cells
+                    .get(i + 1)
+                    .is_some_and(crate::Cell::is_wide_continuation);
+            let width = if paired { 2 } else { 1 };
+            if !paired && !self.row.is_empty() {
+                self.push_row(true);
+            }
+            for (which, mark) in marks.into_iter().enumerate() {
+                if mark.is_some_and(|col| (i..i + width).contains(&col)) {
+                    self.mark(which, self.row.len());
+                }
+            }
+            if !paired {
+                let mut cell = cell.clone();
+                if cell.is_wide() || cell.is_wide_continuation() {
+                    // A broken half of a wide character: keep its colors,
+                    // drop the glyph.
+                    let attrs = *cell.attrs();
+                    cell.clear(attrs);
+                }
+                self.row.push(cell);
+            }
+            i += width;
+        }
+    }
+}
+
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct Size {
     pub rows: core::num::NonZeroU16,
@@ -941,4 +1291,182 @@ impl Size {
 pub struct Pos {
     pub row: u16,
     pub col: u16,
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::string::String;
+    use core::num::NonZeroU16;
+
+    fn parser(rows: u16, cols: u16, scrollback: usize) -> crate::Parser {
+        crate::Parser::new(
+            NonZeroU16::new(rows).unwrap(),
+            NonZeroU16::new(cols).unwrap(),
+            scrollback,
+        )
+    }
+
+    fn resize<CB: crate::Callbacks>(
+        parser: &mut crate::Parser<CB>,
+        rows: u16,
+        cols: u16,
+    ) {
+        parser.set_size(
+            NonZeroU16::new(rows).unwrap(),
+            NonZeroU16::new(cols).unwrap(),
+        );
+    }
+
+    /// Every row of the screen, scrollback first, as text.
+    fn all_rows(parser: &mut crate::Parser) -> alloc::vec::Vec<String> {
+        let (rows, cols) = parser.screen().size();
+        let len = parser.screen().scrollback_len();
+        let mut out = alloc::vec::Vec::new();
+        for offset in (1..=len).rev() {
+            parser.screen_mut().set_scrollback(offset);
+            out.push(parser.screen().rows(0, cols.get()).next().unwrap());
+        }
+        parser.screen_mut().set_scrollback(0);
+        out.extend(parser.screen().rows(0, cols.get()).take(usize::from(rows.get())));
+        out
+    }
+
+    #[test]
+    fn narrowing_rewraps_a_long_line() {
+        let mut p = parser(4, 10, 10);
+        p.process(b"abcdefghij0123\r\n$ ");
+        resize(&mut p, 4, 5);
+        // The cursor keeps its one blank row below it, so the first row of
+        // the long line goes to scrollback.
+        assert_eq!(
+            all_rows(&mut p),
+            ["abcde", "fghij", "0123", "$ ", ""].map(String::from)
+        );
+        assert!(p.screen().row_wrapped(0));
+        assert!(!p.screen().row_wrapped(1));
+        assert_eq!(p.screen().cursor_position(), (2, 2));
+        // Scrolled into view, the first row still continues onto the next.
+        p.screen_mut().set_scrollback(1);
+        assert!(p.screen().row_wrapped(0));
+        assert!(p.screen().row_wrapped(1));
+        p.screen_mut().set_scrollback(0);
+    }
+
+    #[test]
+    fn widening_joins_wrapped_rows() {
+        let mut p = parser(4, 5, 10);
+        p.process(b"abcdefghij0123\r\n$ ");
+        resize(&mut p, 4, 20);
+        assert_eq!(
+            all_rows(&mut p),
+            ["abcdefghij0123", "$ ", "", ""].map(String::from)
+        );
+        assert!(!p.screen().row_wrapped(0));
+        assert_eq!(p.screen().cursor_position(), (1, 2));
+        // Typing continues the prompt line.
+        p.process(b"ls");
+        assert_eq!(p.screen().contents(), "abcdefghij0123\n$ ls");
+    }
+
+    #[test]
+    fn cursor_at_bottom_stays_at_bottom_and_history_fills_in() {
+        let mut p = parser(3, 4, 10);
+        p.process(b"aaaaaaaa\r\nbbbbbbbb\r\n$ ");
+        // 5 rows of content: aaaa aaaa bbbb bbbb "$ ", screen shows last 3.
+        assert_eq!(p.screen().cursor_position(), (2, 2));
+        resize(&mut p, 3, 8);
+        assert_eq!(p.screen().contents(), "aaaaaaaa\nbbbbbbbb\n$ ");
+        assert_eq!(p.screen().cursor_position(), (2, 2));
+        assert_eq!(p.screen().scrollback_len(), 0);
+    }
+
+    #[test]
+    fn prompt_at_top_after_clear_stays_at_top() {
+        let mut p = parser(4, 10, 10);
+        p.process(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\x1b[H\x1b[2J$ ");
+        resize(&mut p, 4, 6);
+        assert_eq!(p.screen().cursor_position(), (0, 2));
+        assert_eq!(p.screen().contents(), "$ ");
+    }
+
+    #[test]
+    fn wide_characters_are_not_split() {
+        let mut p = parser(3, 4, 10);
+        // 中 fills the row exactly, so 文 soft-wraps onto the next one.
+        p.process("ab中文".as_bytes());
+        assert!(p.screen().row_wrapped(0));
+        resize(&mut p, 3, 3);
+        assert_eq!(all_rows(&mut p), ["ab", "中", "文", ""].map(String::from));
+        // The cursor follows the text: it sits after the last character.
+        assert_eq!(p.screen().cursor_position(), (1, 2));
+        // And back again; the padding before 中 doesn't become a space.
+        resize(&mut p, 3, 6);
+        assert_eq!(p.screen().contents(), "ab中文");
+        assert_eq!(p.screen().cursor_position(), (0, 6));
+    }
+
+    #[test]
+    fn pending_wrap_is_kept() {
+        let mut p = parser(3, 4, 10);
+        p.process(b"abcdefgh");
+        assert_eq!(p.screen().cursor_position(), (1, 4));
+        resize(&mut p, 3, 8);
+        assert_eq!(p.screen().cursor_position(), (0, 8));
+        p.process(b"X");
+        assert_eq!(p.screen().contents(), "abcdefghX");
+        assert!(p.screen().row_wrapped(0));
+    }
+
+    #[test]
+    fn hard_newlines_are_not_joined() {
+        let mut p = parser(3, 4, 10);
+        p.process(b"abcd\r\nefgh");
+        resize(&mut p, 3, 10);
+        assert_eq!(p.screen().contents(), "abcd\nefgh");
+    }
+
+    #[test]
+    fn overflow_beyond_capacity_is_reported() {
+        struct Count(usize);
+        impl crate::Callbacks for Count {
+            fn on_scroll(
+                &mut self,
+                _: crate::capture::RowContents<'_>,
+                _: bool,
+            ) {
+                self.0 += 1;
+            }
+        }
+        let mut p = crate::Parser::new_with_callbacks(
+            NonZeroU16::new(2).unwrap(),
+            NonZeroU16::new(8).unwrap(),
+            2,
+            Count(0),
+        );
+        p.process(b"abcdefgh\r\n");
+        resize(&mut p, 2, 2);
+        // "abcdefgh" becomes 4 rows plus the cursor row: 3 rows above the
+        // screen, but only 2 fit in scrollback.
+        assert_eq!(p.screen().scrollback_len(), 2);
+        assert_eq!(p.callbacks().0, 1);
+    }
+
+    #[test]
+    fn alternate_screen_does_not_reflow() {
+        let mut p = parser(2, 4, 10);
+        p.process(b"\x1b[?1049habcdefgh");
+        resize(&mut p, 2, 8);
+        assert_eq!(p.screen().contents(), "abcd\nefgh");
+        p.process(b"\x1b[?1049l");
+        assert_eq!(p.screen().contents(), "");
+    }
+
+    #[test]
+    fn rows_only_resize_is_unchanged() {
+        let mut p = parser(4, 4, 10);
+        p.process(b"abcdefgh");
+        resize(&mut p, 6, 4);
+        assert_eq!(p.screen().contents(), "abcdefgh");
+        assert!(p.screen().row_wrapped(0));
+    }
 }
