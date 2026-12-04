@@ -135,21 +135,36 @@ impl Row {
         let limit = cols.min(cells.len());
         let mut col = col;
         let mut n = 0;
-        for &c in chars {
-            let wide = if c.is_ascii() {
-                false
-            } else {
-                match crate::screen::char_width(c) {
-                    Some(1) => false,
-                    Some(2) => true,
-                    _ => break,
+        'chars: while let Some(&c) = chars.get(n) {
+            if col >= limit || (col > 0 && cells[col - 1].is_wide()) {
+                break;
+            }
+            if c.is_ascii() {
+                // tight loop over a run of ASCII: the previous cell is always
+                // one just written (narrow) after the first one
+                let run = chars[n..]
+                    .iter()
+                    .take(limit - col)
+                    .take_while(|c| c.is_ascii());
+                for &c in run {
+                    let cell = &mut cells[col];
+                    if cell.is_wide() {
+                        break 'chars;
+                    }
+                    #[allow(clippy::cast_possible_truncation)]
+                    cell.set_ascii(c as u8, attrs);
+                    col += 1;
+                    n += 1;
                 }
+                continue;
+            }
+            let wide = match crate::screen::char_width(c) {
+                Some(1) => false,
+                Some(2) => true,
+                _ => break,
             };
             let end = col + 1 + usize::from(wide);
-            if end > limit
-                || cells[col].is_wide()
-                || (col > 0 && cells[col - 1].is_wide())
-            {
+            if end > limit || cells[col].is_wide() {
                 break;
             }
             if wide {
@@ -158,9 +173,6 @@ impl Row {
                 }
                 cells[col].set_wide_char(c, attrs);
                 cells[col + 1].set_continuation();
-            } else if c.is_ascii() {
-                #[allow(clippy::cast_possible_truncation)]
-                cells[col].set_ascii(c as u8, attrs);
             } else {
                 cells[col].set_narrow(c, attrs);
             }
