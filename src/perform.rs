@@ -5,7 +5,13 @@ const BASE64: &[u8] =
 const CLIPBOARD_SELECTOR: &[u8] = b"cpqs01234567";
 
 impl<CB: crate::Callbacks> vte::Perform for crate::screen::WrappedScreen<CB> {
+    #[inline]
     fn print(&mut self, c: char) {
+        // printable ASCII is by far the most common case: try the narrow
+        // character fast path right here, before the generic checks
+        if c.is_ascii() && !c.is_ascii_control() && self.text_ascii_fast(c) {
+            return;
+        }
         if c == '\u{fffd}' || ('\u{80}'..'\u{a0}').contains(&c) {
             self.callbacks.unhandled_char(&mut self.screen, c);
         } else {
