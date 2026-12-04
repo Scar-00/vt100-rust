@@ -227,11 +227,25 @@ impl Row {
     /// Equivalent to `trim()`-ing the row, moving it into the scrollback and
     /// replacing it with `Row::new(cols)`, but without allocating a full-width
     /// row: only the used prefix is copied out, and only that prefix needs to
-    /// be reset (the rest is already blank, by definition of "trailing").
-    pub fn take_trimmed(&mut self, cols: u16) -> Self {
+    /// be reset (the rest is already blank). If `recycle` is given (a row
+    /// that was just evicted from the scrollback), its allocation is reused
+    /// for the copy when it is large enough and not wastefully large.
+    pub fn take_trimmed(&mut self, cols: u16, recycle: Option<Self>) -> Self {
         let used = self.used_len();
+        let mut cells = match recycle {
+            Some(row)
+                if row.cells.capacity() >= used
+                    && row.cells.capacity() <= used * 2 + 8 =>
+            {
+                let mut cells = row.cells;
+                cells.clear();
+                cells
+            }
+            _ => Vec::with_capacity(used),
+        };
+        cells.extend_from_slice(&self.cells[..used]);
         let trimmed = Self {
-            cells: self.cells[..used].to_vec(),
+            cells,
             wrapped: self.wrapped,
             dirty: used,
         };

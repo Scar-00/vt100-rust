@@ -888,25 +888,42 @@ impl Grid {
             // will be lost, so just remove them now to avoid allocating.
             let scrollback_overflow = (scrollback.rows.len() + num_pushed)
                 .saturating_sub(scrollback.capacity);
-            for row in scrollback.rows.drain(0..scrollback_overflow) {
-                on_row(&row);
-            }
 
             // Number of rows that will simply be reset rather than pushed to
             // the scrollback.
             let num_reset = num_removed - num_pushed;
-
-            for row in &mut between[..num_reset] {
-                on_row(row);
-                row.reset();
-            }
-
             let cols = self.size.cols();
-            scrollback.rows.extend(
-                between[num_reset..num_removed]
-                    .iter_mut()
-                    .map(|row| row.take_trimmed(cols)),
-            );
+
+            if num_reset == 0 {
+                // Common case: evict one old row per pushed row and reuse its
+                // allocation. The evicted rows are the same ones, reported to
+                // `on_row` in the same order, as with draining them up front.
+                let mut to_evict = scrollback_overflow;
+                for row in &mut between[..num_removed] {
+                    let recycle = if to_evict > 0 {
+                        to_evict -= 1;
+                        scrollback.rows.pop_front().inspect(|old| on_row(old))
+                    } else {
+                        None
+                    };
+                    scrollback.rows.push_back(row.take_trimmed(cols, recycle));
+                }
+            } else {
+                for row in scrollback.rows.drain(0..scrollback_overflow) {
+                    on_row(&row);
+                }
+
+                for row in &mut between[..num_reset] {
+                    on_row(row);
+                    row.reset();
+                }
+
+                scrollback.rows.extend(
+                    between[num_reset..num_removed]
+                        .iter_mut()
+                        .map(|row| row.take_trimmed(cols, None)),
+                );
+            }
 
             if scrollback.offset > 0 {
                 scrollback.offset = scrollback
