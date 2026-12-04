@@ -64,7 +64,9 @@ impl Cell {
     #[inline]
     pub(crate) fn set_ascii(&mut self, b: u8, a: crate::attrs::Attrs) {
         debug_assert!(b.is_ascii() && !b.is_ascii_control());
-        self.contents[0] = b;
+        // masking keeps `contents` valid UTF-8 (see `contents()`) even if a
+        // caller broke the contract; it's a no-op for ASCII
+        self.contents[0] = b & 0x7f;
         // this also clears the wide flags, like `set`
         self.len = 1;
         self.attrs = a;
@@ -158,11 +160,26 @@ impl Cell {
     /// Can include multiple unicode characters if combining characters are
     /// used, but will contain at most one character with a non-zero character
     /// width.
-    // Since contents has been constructed by appending chars encoded as UTF-8 it will be valid UTF-8
-    #[allow(clippy::missing_panics_doc)]
     #[must_use]
     pub fn contents(&self) -> &str {
-        core::str::from_utf8(&self.contents[..self.len()]).unwrap()
+        let bytes = &self.contents[..self.len()];
+        debug_assert!(core::str::from_utf8(bytes).is_ok());
+        // SAFETY: `contents[..len()]` is always valid UTF-8. The fields are
+        // private to this module, and every write path keeps them that way:
+        // - `new`, `clear` and `set_continuation` make the cell empty
+        //   (`len()` == 0);
+        // - `set`, `set_narrow`, `set_wide_char` and `append_char` (used by
+        //   `set`, `append` and so `set_contents`) only ever write the full
+        //   `char::encode_utf8` encoding of a `char` right after the
+        //   existing contents and add its length; `append` checks first that
+        //   there is room for a full 4-byte encoding (and its space prefix
+        //   for an empty cell is ASCII);
+        // - `set_ascii` writes a single byte masked to ASCII;
+        // - `set_wide` and `set_wide_continuation` only change flag bits
+        //   outside of `LEN_BITS`.
+        // Everything outside this module (rows, reflow, scrollback trimming
+        // and recycling) only copies, moves, truncates or fills whole cells.
+        unsafe { core::str::from_utf8_unchecked(bytes) }
     }
 
     /// Returns whether the cell contains any text data.
