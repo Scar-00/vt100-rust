@@ -15,12 +15,9 @@ impl<CB: crate::Callbacks> vte::Perform for crate::screen::WrappedScreen<CB> {
             self.queue_ascii(c as u8);
             return;
         }
-        self.flush_pending();
-        if c == '\u{fffd}' || ('\u{80}'..'\u{a0}').contains(&c) {
-            self.callbacks.unhandled_char(&mut self.screen, c);
-        } else {
-            self.text(c);
-        }
+        // kept out of line so that the parser's per-character loop stays
+        // small
+        self.print_other(c);
     }
 
     fn execute(&mut self, b: u8) {

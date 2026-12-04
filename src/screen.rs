@@ -1130,6 +1130,18 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
         self.flush_pending_slow();
     }
 
+    /// Everything [`vte::Perform::print`] does for characters other than
+    /// printable ASCII.
+    #[inline(never)]
+    pub(crate) fn print_other(&mut self, c: char) {
+        self.flush_pending();
+        if c == '\u{fffd}' || ('\u{80}'..'\u{a0}').contains(&c) {
+            self.callbacks.unhandled_char(&mut self.screen, c);
+        } else {
+            self.text(c);
+        }
+    }
+
     #[inline(never)]
     fn flush_pending_slow(&mut self) {
         let len = self.pending_len;
