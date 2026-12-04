@@ -168,6 +168,26 @@ impl Row {
         self.cells.shrink_to_fit();
     }
 
+    /// Equivalent to `trim()`-ing the row, moving it into the scrollback and
+    /// replacing it with `Row::new(cols)`, but without allocating a full-width
+    /// row: only the used prefix is copied out, and only that prefix needs to
+    /// be reset (the rest is already blank, by definition of "trailing").
+    pub fn take_trimmed(&mut self, cols: u16) -> Self {
+        let used = self.cells.len()
+            - self.cells.iter().rev().take_while(|c| c.is_default()).count();
+        let trimmed = Self {
+            cells: self.cells[..used].to_vec(),
+            wrapped: self.wrapped,
+        };
+        if self.cells.len() == usize::from(cols) {
+            self.cells[..used].fill(crate::Cell::new());
+            self.wrapped = false;
+        } else {
+            *self = Self::new(cols);
+        }
+        trimmed
+    }
+
     /// Builds a row from cells laid out by reflow. `cells` may be shorter
     /// than the grid, like a trimmed scrollback row; screen rows have to be
     /// grown to the full width.
