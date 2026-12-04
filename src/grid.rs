@@ -459,28 +459,28 @@ impl Grid {
         }
     }
 
-    /// Draws a run of characters at the cursor, stopping at the end of the
-    /// row or at the first one that [`Self::put_narrow`] or
-    /// [`Self::put_wide`] would refuse (see [`crate::row::Row::put_run`]).
-    /// Returns how many were drawn.
+    /// Draws the start of `text` at the cursor, stopping at the end of the
+    /// row or at the first character that [`Self::put_narrow`] or
+    /// [`Self::put_wide`] would refuse (see [`crate::row::Row::put_str`]).
+    /// Returns how many bytes were drawn and the last character drawn.
     #[inline]
-    pub fn put_run(
+    pub fn put_str(
         &mut self,
-        chars: &[char],
+        text: &str,
         attrs: crate::attrs::Attrs,
-    ) -> usize {
+    ) -> (usize, Option<char>) {
         let cols = usize::from(self.size.cols());
         let Some(row) = self.rows.get_mut(usize::from(self.pos.row)) else {
-            return 0;
+            return (0, None);
         };
-        let (n, col) =
-            row.put_run(usize::from(self.pos.col), cols, chars, attrs);
+        let (n, col, last) =
+            row.put_str(usize::from(self.pos.col), cols, text, attrs);
         // col only moves forward up to cols, so it fits
         #[allow(clippy::cast_possible_truncation)]
         {
             self.pos.col = col as u16;
         }
-        n
+        (n, last)
     }
 
     pub fn scrollback_capacity(&self) -> usize {

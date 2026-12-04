@@ -116,47 +116,62 @@ impl Row {
         true
     }
 
-    /// Draws characters starting at `col`, exactly like calling
+    /// Draws the start of `text` starting at `col`, exactly like calling
     /// [`Self::put_narrow`] or [`Self::put_wide`] (depending on the width)
-    /// for each of them in turn with the cursor moving along, as long as
+    /// for each character in turn with the cursor moving along, as long as
     /// they fit in the first `cols` columns. Stops at the first character
-    /// that isn't narrow or wide or that those would refuse. Returns how many
-    /// characters were drawn and the column after them.
+    /// that isn't narrow or wide, that those would refuse, or that is
+    /// U+FFFD (which isn't drawn as text). Returns how many bytes were drawn,
+    /// the column after them and the last character drawn.
     #[inline]
-    pub fn put_run(
+    pub fn put_str(
         &mut self,
         col: usize,
         cols: usize,
-        chars: &[char],
+        text: &str,
         attrs: crate::attrs::Attrs,
-    ) -> (usize, usize) {
+    ) -> (usize, usize, Option<char>) {
         let start = col;
+        let bytes = text.as_bytes();
         let cells = &mut self.cells[..];
         let limit = cols.min(cells.len());
         let mut col = col;
-        let mut n = 0;
-        'chars: while let Some(&c) = chars.get(n) {
+        let mut i = 0;
+        let mut last = None;
+        'text: while i < bytes.len() {
             if col >= limit || (col > 0 && cells[col - 1].is_wide()) {
                 break;
             }
-            if c.is_ascii() {
-                // tight loop over a run of ASCII: the previous cell is always
-                // one just written (narrow) after the first one
-                let run = chars[n..]
+            let b = bytes[i];
+            if b.is_ascii() {
+                // tight loop over a run of printable ASCII: after the first
+                // one, the previous cell is always one just written (narrow)
+                let run = bytes[i..]
                     .iter()
                     .take(limit - col)
-                    .take_while(|c| c.is_ascii());
-                for &c in run {
+                    .take_while(|b| (0x20..0x7f).contains(*b));
+                for &b in run {
                     let cell = &mut cells[col];
                     if cell.is_wide() {
-                        break 'chars;
+                        break 'text;
                     }
-                    #[allow(clippy::cast_possible_truncation)]
-                    cell.set_ascii(c as u8, attrs);
+                    cell.set_ascii(b, attrs);
+                    last = Some(char::from(b));
                     col += 1;
-                    n += 1;
+                    i += 1;
+                }
+                if bytes.get(i).is_some_and(u8::is_ascii) {
+                    // a control character or DEL, or the end of the row
+                    break;
                 }
                 continue;
+            }
+            // SAFETY-free decoding: `i` is always on a char boundary
+            let Some(c) = text[i..].chars().next() else {
+                break;
+            };
+            if c == '\u{fffd}' {
+                break;
             }
             let wide = match crate::screen::char_width(c) {
                 Some(1) => false,
@@ -176,13 +191,14 @@ impl Row {
             } else {
                 cells[col].set_narrow(c, attrs);
             }
+            last = Some(c);
             col = end;
-            n += 1;
+            i += c.len_utf8();
         }
         if col > start {
             self.dirty = self.dirty.max(col);
         }
-        (n, col)
+        (i, col, last)
     }
 
     /// Inserts empty cells without changing the size of the row.

@@ -900,14 +900,16 @@ impl Screen {
         done
     }
 
-    /// Draws queued characters for as long as the fast path conditions of
-    /// [`Self::text_fast`] hold. Returns how many were drawn.
+    /// Draws the start of `text` for as long as the fast path conditions
+    /// of [`Self::text_fast`] hold (and the characters aren't ones that
+    /// [`vte::Perform::print`] treats specially). Returns how many bytes were
+    /// drawn.
     #[inline]
-    fn text_run(&mut self, chars: &[char]) -> usize {
+    pub(crate) fn text_str_run(&mut self, text: &str) -> usize {
         let attrs = self.attrs;
-        let n = self.grid_mut().put_run(chars, attrs);
-        if n > 0 {
-            self.last_char = Some(chars[n - 1]);
+        let (n, last) = self.grid_mut().put_str(text, attrs);
+        if let Some(c) = last {
+            self.last_char = Some(c);
         }
         n
     }
@@ -1056,10 +1058,6 @@ impl Screen {
     }
 }
 
-/// Number of printable characters that are queued up before they are drawn
-/// as a run.
-const PENDING_CHARS: usize = 128;
-
 /// `c.width()`, with the most common blocks of non-ASCII text answered
 /// without the table lookup. Every code point in these ranges is checked
 /// against `unicode_width` by the `char_width_matches_unicode_width` test.
@@ -1092,70 +1090,20 @@ mod char_width_tests {
 pub struct WrappedScreen<CB: crate::Callbacks> {
     pub screen: Screen,
     pub callbacks: CB,
-    /// Printable characters (not U+FFFD) that have been parsed but not drawn
-    /// yet. Always empty outside of `Parser::process`, and flushed before any
-    /// other event is handled, so nothing can observe the delay.
-    pending: [char; PENDING_CHARS],
-    pending_len: usize,
 }
 
 impl<CB: crate::Callbacks> WrappedScreen<CB> {
     pub fn new(screen: Screen, callbacks: CB) -> Self {
-        Self {
-            screen,
-            callbacks,
-            pending: ['\0'; PENDING_CHARS],
-            pending_len: 0,
-        }
+        Self { screen, callbacks }
     }
 
-    /// Queues a printable character to be drawn.
-    #[inline]
-    pub(crate) fn queue_char(&mut self, c: char) {
-        if self.pending_len == PENDING_CHARS {
-            self.flush_pending();
-        }
-        self.pending[self.pending_len] = c;
-        self.pending_len += 1;
-    }
-
-    /// Draws the queued characters. Equivalent to calling [`Self::text`] for
-    /// each of them in turn.
-    #[inline]
-    pub(crate) fn flush_pending(&mut self) {
-        if self.pending_len == 0 {
-            return;
-        }
-        self.flush_pending_slow();
-    }
-
-    /// Everything [`vte::Perform::print`] does for characters other than
-    /// printable ASCII.
+    /// What [`vte::Perform::print`] does with a single character.
     #[inline(never)]
-    pub(crate) fn print_other(&mut self, c: char) {
-        self.flush_pending();
+    pub(crate) fn print_char(&mut self, c: char) {
         if c == '\u{fffd}' || ('\u{80}'..'\u{a0}').contains(&c) {
             self.callbacks.unhandled_char(&mut self.screen, c);
         } else {
             self.text(c);
-        }
-    }
-
-    #[inline(never)]
-    fn flush_pending_slow(&mut self) {
-        let len = self.pending_len;
-        self.pending_len = 0;
-        let mut i = 0;
-        while i < len {
-            // draw as much as possible in one go...
-            i += self.screen.text_run(&self.pending[i..len]);
-            // ...and anything that needs wrapping or wide character
-            // handling one at a time
-            if i < len {
-                let c = self.pending[i];
-                self.text(c);
-                i += 1;
-            }
         }
     }
 

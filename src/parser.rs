@@ -63,7 +63,6 @@ impl<CB: crate::Callbacks> Parser<CB> {
     /// in-memory terminal state.
     pub fn process(&mut self, bytes: &[u8]) {
         self.parser.advance(&mut self.screen, bytes);
-        self.screen.flush_pending();
     }
 
     /// Resizes the terminal.
