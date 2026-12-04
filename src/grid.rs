@@ -448,6 +448,34 @@ impl Grid {
         }
     }
 
+    /// Draws a run of printable ASCII characters at the cursor, stopping at
+    /// the end of the row or at the first character that needs the general
+    /// path (see [`crate::row::Row::put_ascii_run`]). Returns how many were
+    /// drawn.
+    #[inline]
+    pub fn put_ascii_run(
+        &mut self,
+        bytes: &[u8],
+        attrs: crate::attrs::Attrs,
+    ) -> usize {
+        let col = usize::from(self.pos.col);
+        let cols = usize::from(self.size.cols());
+        if col >= cols {
+            return 0;
+        }
+        let Some(row) = self.rows.get_mut(usize::from(self.pos.row)) else {
+            return 0;
+        };
+        let bytes = &bytes[..bytes.len().min(cols - col)];
+        let n = row.put_ascii_run(col, bytes, attrs);
+        // n <= cols - col, so this can't overflow
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            self.pos.col += n as u16;
+        }
+        n
+    }
+
     pub fn scrollback_capacity(&self) -> usize {
         self.scrollback.as_ref().map_or(0, |s| s.capacity)
     }

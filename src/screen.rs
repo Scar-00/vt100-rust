@@ -900,6 +900,19 @@ impl Screen {
         done
     }
 
+    /// Draws a run of printable ASCII characters for as long as the fast
+    /// path conditions of [`Self::text_fast`] hold. Returns how many were
+    /// drawn.
+    #[inline]
+    fn text_ascii_run(&mut self, bytes: &[u8]) -> usize {
+        let attrs = self.attrs;
+        let n = self.grid_mut().put_ascii_run(bytes, attrs);
+        if n > 0 {
+            self.last_char = Some(char::from(bytes[n - 1]));
+        }
+        n
+    }
+
     // if this is the initial codepoint in a new cell, we need to determine
     // whether wrapping that character to the next row should set the row's
     // wrapping flag
@@ -1044,12 +1057,68 @@ impl Screen {
     }
 }
 
+/// Number of printable ASCII characters that are queued up before they are
+/// drawn as a run.
+const PENDING_ASCII: usize = 128;
+
 pub struct WrappedScreen<CB: crate::Callbacks> {
     pub screen: Screen,
     pub callbacks: CB,
+    /// Printable ASCII characters that have been parsed but not drawn yet.
+    /// Always empty outside of `Parser::process`, and flushed before any
+    /// other event is handled, so nothing can observe the delay.
+    pending: [u8; PENDING_ASCII],
+    pending_len: usize,
 }
 
 impl<CB: crate::Callbacks> WrappedScreen<CB> {
+    pub fn new(screen: Screen, callbacks: CB) -> Self {
+        Self {
+            screen,
+            callbacks,
+            pending: [0; PENDING_ASCII],
+            pending_len: 0,
+        }
+    }
+
+    /// Queues a printable ASCII character (`0x20..=0x7e`) to be drawn.
+    #[inline]
+    pub(crate) fn queue_ascii(&mut self, b: u8) {
+        if self.pending_len == PENDING_ASCII {
+            self.flush_pending();
+        }
+        self.pending[self.pending_len] = b;
+        self.pending_len += 1;
+    }
+
+    /// Draws the queued printable ASCII characters. Equivalent to calling
+    /// [`Self::text`] for each of them in turn.
+    #[inline]
+    pub(crate) fn flush_pending(&mut self) {
+        if self.pending_len == 0 {
+            return;
+        }
+        self.flush_pending_slow();
+    }
+
+    #[inline(never)]
+    fn flush_pending_slow(&mut self) {
+        let len = self.pending_len;
+        self.pending_len = 0;
+        let mut i = 0;
+        while i < len {
+            // draw as much as possible in one go...
+            i += self.screen.text_ascii_run(&self.pending[i..len]);
+            // ...and anything that needs wrapping or wide character
+            // handling one at a time
+            if i < len {
+                let c = char::from(self.pending[i]);
+                self.text(c);
+                i += 1;
+            }
+        }
+    }
+
     /// Gets the `on_row` callback for methods like
     /// [`crate::grid::Grid::scroll_up`].
     fn on_row<'cb>(
@@ -1084,19 +1153,6 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
                 callbacks.on_scroll(crate::capture::RowContents(row), true);
             },
         );
-    }
-
-    /// Fast path for printable ASCII; see [`Screen::text_fast`].
-    #[inline(always)]
-    pub(crate) fn text_ascii_fast(&mut self, c: char) -> bool {
-        debug_assert!(c.is_ascii() && !c.is_ascii_control());
-        let attrs = self.screen.attrs;
-        if self.screen.grid_mut().put_narrow(c, attrs) {
-            self.screen.last_char = Some(c);
-            true
-        } else {
-            false
-        }
     }
 
     pub fn text(&mut self, c: char) {

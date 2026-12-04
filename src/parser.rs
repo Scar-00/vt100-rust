@@ -55,7 +55,7 @@ impl<CB: crate::Callbacks> Parser<CB> {
         );
         Self {
             parser: vte::Parser::new(),
-            screen: crate::screen::WrappedScreen { screen, callbacks },
+            screen: crate::screen::WrappedScreen::new(screen, callbacks),
         }
     }
 
@@ -63,6 +63,7 @@ impl<CB: crate::Callbacks> Parser<CB> {
     /// in-memory terminal state.
     pub fn process(&mut self, bytes: &[u8]) {
         self.parser.advance(&mut self.screen, bytes);
+        self.screen.flush_pending();
     }
 
     /// Resizes the terminal.

@@ -60,6 +60,16 @@ impl Cell {
         self.attrs = a;
     }
 
+    /// Same as `set(char::from(b), a)` for printable ASCII `b`.
+    #[inline]
+    pub(crate) fn set_ascii(&mut self, b: u8, a: crate::attrs::Attrs) {
+        debug_assert!(b.is_ascii() && !b.is_ascii_control());
+        self.contents[0] = b;
+        // this also clears the wide flags, like `set`
+        self.len = 1;
+        self.attrs = a;
+    }
+
     /// Same as `set(c, a)` for a character whose width is known to be 1.
     #[inline]
     pub(crate) fn set_narrow(&mut self, c: char, a: crate::attrs::Attrs) {

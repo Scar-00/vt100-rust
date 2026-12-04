@@ -110,6 +110,39 @@ impl Row {
         true
     }
 
+    /// Draws printable ASCII characters starting at `col`, like calling
+    /// [`Self::put_narrow`] for each of them, stopping at the end of the row
+    /// or at the first one that `put_narrow` would refuse. Returns how many
+    /// were drawn.
+    #[inline]
+    pub fn put_ascii_run(
+        &mut self,
+        col: usize,
+        bytes: &[u8],
+        attrs: crate::attrs::Attrs,
+    ) -> usize {
+        if col >= self.cells.len()
+            || (col > 0 && self.cells[col - 1].is_wide())
+        {
+            return 0;
+        }
+        let end = (col + bytes.len()).min(self.cells.len());
+        let target = &mut self.cells[col..end];
+        // cells we write are narrow, so only the target cell itself being
+        // wide can stop the run after the first one
+        let n = target
+            .iter()
+            .position(crate::Cell::is_wide)
+            .unwrap_or(target.len());
+        for (cell, &b) in target[..n].iter_mut().zip(bytes) {
+            cell.set_ascii(b, attrs);
+        }
+        if n > 0 {
+            self.dirty = self.dirty.max(col + n);
+        }
+        n
+    }
+
     /// Inserts empty cells without changing the size of the row.
     ///
     /// Cells at the end are dropped.

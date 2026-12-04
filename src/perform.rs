@@ -7,11 +7,15 @@ const CLIPBOARD_SELECTOR: &[u8] = b"cpqs01234567";
 impl<CB: crate::Callbacks> vte::Perform for crate::screen::WrappedScreen<CB> {
     #[inline]
     fn print(&mut self, c: char) {
-        // printable ASCII is by far the most common case: try the narrow
-        // character fast path right here, before the generic checks
-        if c.is_ascii() && !c.is_ascii_control() && self.text_ascii_fast(c) {
+        // printable ASCII is by far the most common case: queue it, and draw
+        // the whole run at once when the next non-ASCII event comes in (or at
+        // the end of `Parser::process`)
+        if c.is_ascii() && !c.is_ascii_control() {
+            #[allow(clippy::cast_possible_truncation)]
+            self.queue_ascii(c as u8);
             return;
         }
+        self.flush_pending();
         if c == '\u{fffd}' || ('\u{80}'..'\u{a0}').contains(&c) {
             self.callbacks.unhandled_char(&mut self.screen, c);
         } else {
@@ -20,6 +24,7 @@ impl<CB: crate::Callbacks> vte::Perform for crate::screen::WrappedScreen<CB> {
     }
 
     fn execute(&mut self, b: u8) {
+        self.flush_pending();
         match b {
             7 => self.callbacks.audible_bell(&mut self.screen),
             8 => self.bs(),
@@ -36,6 +41,7 @@ impl<CB: crate::Callbacks> vte::Perform for crate::screen::WrappedScreen<CB> {
     }
 
     fn esc_dispatch(&mut self, intermediates: &[u8], _ignore: bool, b: u8) {
+        self.flush_pending();
         if let Some(i) = intermediates.first() {
             self.callbacks.unhandled_escape(
                 &mut self.screen,
@@ -71,6 +77,7 @@ impl<CB: crate::Callbacks> vte::Perform for crate::screen::WrappedScreen<CB> {
         _ignore: bool,
         c: char,
     ) {
+        self.flush_pending();
         let unhandled = |screen: &mut Self| {
             screen.callbacks.unhandled_csi(
                 &mut screen.screen,
@@ -193,6 +200,7 @@ impl<CB: crate::Callbacks> vte::Perform for crate::screen::WrappedScreen<CB> {
     }
 
     fn osc_dispatch(&mut self, params: &[&[u8]], _bel_terminated: bool) {
+        self.flush_pending();
         match params {
             [b"0", s] => {
                 self.callbacks.set_window_icon_name(&mut self.screen, s);
