@@ -410,6 +410,26 @@ impl Grid {
             .and_then(|r| r.get_mut(pos.col))
     }
 
+    /// Fast path for drawing a narrow (width 1) character at the cursor when
+    /// the cursor is inside the row (so no wrapping is needed) and no wide
+    /// character cleanup is needed. Returns `false` without changing anything
+    /// if the general path has to be taken.
+    #[inline]
+    pub fn put_narrow(&mut self, c: char, attrs: crate::attrs::Attrs) -> bool {
+        if self.pos.col >= self.size.cols() {
+            return false;
+        }
+        let Some(row) = self.rows.get_mut(usize::from(self.pos.row)) else {
+            return false;
+        };
+        if row.put_narrow(usize::from(self.pos.col), c, attrs) {
+            self.pos.col += 1;
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn scrollback_capacity(&self) -> usize {
         self.scrollback.as_ref().map_or(0, |s| s.capacity)
     }

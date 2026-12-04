@@ -879,6 +879,28 @@ impl Screen {
         Some(width)
     }
 
+    /// Fast path of [`WrappedScreen::text`] for narrow characters drawn
+    /// inside the row, with no wrapping or wide character state involved.
+    /// Returns `false` without changing anything otherwise.
+    #[inline]
+    fn text_narrow_fast(&mut self, c: char) -> bool {
+        let narrow = if c.is_ascii() {
+            !c.is_ascii_control()
+        } else {
+            c.width() == Some(1)
+        };
+        if !narrow {
+            return false;
+        }
+        let attrs = self.attrs;
+        if self.grid_mut().put_narrow(c, attrs) {
+            self.last_char = Some(c);
+            true
+        } else {
+            false
+        }
+    }
+
     // if this is the initial codepoint in a new cell, we need to determine
     // whether wrapping that character to the next row should set the row's
     // wrapping flag
@@ -1066,6 +1088,9 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
     }
 
     pub fn text(&mut self, c: char) {
+        if self.screen.text_narrow_fast(c) {
+            return;
+        }
         let screen = &mut self.screen;
         let pos = screen.grid().pos();
         let attrs = screen.attrs;

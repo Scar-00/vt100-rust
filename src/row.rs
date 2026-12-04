@@ -47,6 +47,26 @@ impl Row {
         self.cells.get_mut(usize::from(col))
     }
 
+    /// Fast path for drawing a narrow character at `col` when no wide
+    /// character state is involved. Returns `false` (without changing
+    /// anything) if the general path is needed.
+    #[inline]
+    pub fn put_narrow(
+        &mut self,
+        col: usize,
+        c: char,
+        attrs: crate::attrs::Attrs,
+    ) -> bool {
+        let Some(cell) = self.cells.get(col) else {
+            return false;
+        };
+        if cell.is_wide() || (col > 0 && self.cells[col - 1].is_wide()) {
+            return false;
+        }
+        self.cells[col].set_narrow(c, attrs);
+        true
+    }
+
     /// Inserts empty cells without changing the size of the row.
     ///
     /// Cells at the end are dropped.

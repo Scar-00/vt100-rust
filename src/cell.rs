@@ -60,6 +60,27 @@ impl Cell {
         self.attrs = a;
     }
 
+    /// Same as `set(c, a)` for a character whose width is known to be 1.
+    #[inline]
+    pub(crate) fn set_narrow(&mut self, c: char, a: crate::attrs::Attrs) {
+        if c.is_ascii() {
+            // a single byte; this also clears the wide flags, like `set`
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                self.contents[0] = c as u8;
+            }
+            self.len = 1;
+        } else {
+            self.len = 0;
+            let n = c.encode_utf8(&mut self.contents).len();
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                self.len = n as u8;
+            }
+        }
+        self.attrs = a;
+    }
+
     pub(crate) fn append(&mut self, c: char) {
         let len = self.len();
         if len >= CONTENT_BYTES - 4 {
