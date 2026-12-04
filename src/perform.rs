@@ -7,12 +7,11 @@ const CLIPBOARD_SELECTOR: &[u8] = b"cpqs01234567";
 impl<CB: crate::Callbacks> vte::Perform for crate::screen::WrappedScreen<CB> {
     #[inline]
     fn print(&mut self, c: char) {
-        // printable ASCII is by far the most common case: queue it, and draw
-        // the whole run at once when the next non-ASCII event comes in (or at
-        // the end of `Parser::process`)
-        if c.is_ascii() && !c.is_ascii_control() {
-            #[allow(clippy::cast_possible_truncation)]
-            self.queue_ascii(c as u8);
+        // queue printable characters, and draw the whole run at once when
+        // the next other event comes in (or at the end of `Parser::process`)
+        let u = u32::from(c);
+        if (0x20..0x7f).contains(&u) || (u >= 0xa0 && c != '\u{fffd}') {
+            self.queue_char(c);
             return;
         }
         // kept out of line so that the parser's per-character loop stays

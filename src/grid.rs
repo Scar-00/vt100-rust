@@ -142,10 +142,9 @@ impl Grid {
                                 scrollback.rows.len() - num_pulled_scrollback..,
                             )
                             .map(|mut row| {
-                                // scrollback rows are kept at full width;
-                                // trim them like they used to be stored, so
-                                // that `resize` below treats them the same
-                                row.trim();
+                                // `resize` below treats trimmed rows
+                                // differently (it clears `wrapped`)
+                                row.trim_if_pending();
                                 row
                             }),
                     )
@@ -382,10 +381,6 @@ impl Grid {
             .take(self.rows.len())
     }
 
-    pub fn drawing_rows(&self) -> impl Iterator<Item = &crate::row::Row> {
-        self.rows.iter()
-    }
-
     pub fn drawing_rows_mut(
         &mut self,
     ) -> impl Iterator<Item = &mut crate::row::Row> {
@@ -464,30 +459,26 @@ impl Grid {
         }
     }
 
-    /// Draws a run of printable ASCII characters at the cursor, stopping at
-    /// the end of the row or at the first character that needs the general
-    /// path (see [`crate::row::Row::put_ascii_run`]). Returns how many were
-    /// drawn.
+    /// Draws a run of characters at the cursor, stopping at the end of the
+    /// row or at the first one that [`Self::put_narrow`] or
+    /// [`Self::put_wide`] would refuse (see [`crate::row::Row::put_run`]).
+    /// Returns how many were drawn.
     #[inline]
-    pub fn put_ascii_run(
+    pub fn put_run(
         &mut self,
-        bytes: &[u8],
+        chars: &[char],
         attrs: crate::attrs::Attrs,
     ) -> usize {
-        let col = usize::from(self.pos.col);
         let cols = usize::from(self.size.cols());
-        if col >= cols {
-            return 0;
-        }
         let Some(row) = self.rows.get_mut(usize::from(self.pos.row)) else {
             return 0;
         };
-        let bytes = &bytes[..bytes.len().min(cols - col)];
-        let n = row.put_ascii_run(col, bytes, attrs);
-        // n <= cols - col, so this can't overflow
+        let (n, col) =
+            row.put_run(usize::from(self.pos.col), cols, chars, attrs);
+        // col only moves forward up to cols, so it fits
         #[allow(clippy::cast_possible_truncation)]
         {
-            self.pos.col += n as u16;
+            self.pos.col = col as u16;
         }
         n
     }
@@ -1067,7 +1058,7 @@ impl Grid {
                 } else {
                     crate::row::Row::new(cols)
                 };
-                scrollback.rows.push_back(row);
+                scrollback.rows.push_back(row.into_scrollback());
                 self.rows.push_back(new_row);
             }
         } else {
@@ -1082,7 +1073,7 @@ impl Grid {
             }
             for _ in num_reset..num_removed {
                 let row = self.rows.pop_front().unwrap();
-                scrollback.rows.push_back(row);
+                scrollback.rows.push_back(row.into_scrollback());
                 self.rows.push_back(crate::row::Row::new(cols));
             }
         }

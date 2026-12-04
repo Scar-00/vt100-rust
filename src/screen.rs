@@ -900,15 +900,14 @@ impl Screen {
         done
     }
 
-    /// Draws a run of printable ASCII characters for as long as the fast
-    /// path conditions of [`Self::text_fast`] hold. Returns how many were
-    /// drawn.
+    /// Draws queued characters for as long as the fast path conditions of
+    /// [`Self::text_fast`] hold. Returns how many were drawn.
     #[inline]
-    fn text_ascii_run(&mut self, bytes: &[u8]) -> usize {
+    fn text_run(&mut self, chars: &[char]) -> usize {
         let attrs = self.attrs;
-        let n = self.grid_mut().put_ascii_run(bytes, attrs);
+        let n = self.grid_mut().put_run(chars, attrs);
         if n > 0 {
-            self.last_char = Some(char::from(bytes[n - 1]));
+            self.last_char = Some(chars[n - 1]);
         }
         n
     }
@@ -1057,15 +1056,15 @@ impl Screen {
     }
 }
 
-/// Number of printable ASCII characters that are queued up before they are
-/// drawn as a run.
-const PENDING_ASCII: usize = 128;
+/// Number of printable characters that are queued up before they are drawn
+/// as a run.
+const PENDING_CHARS: usize = 128;
 
 /// `c.width()`, with the most common blocks of non-ASCII text answered
 /// without the table lookup. Every code point in these ranges is checked
 /// against `unicode_width` by the `char_width_matches_unicode_width` test.
 #[inline]
-fn char_width(c: char) -> Option<usize> {
+pub(crate) fn char_width(c: char) -> Option<usize> {
     match u32::from(c) {
         // Latin-1 letters and symbols (skipping the soft hyphen)
         0xa0..=0xac | 0xae..=0xff
@@ -1093,10 +1092,10 @@ mod char_width_tests {
 pub struct WrappedScreen<CB: crate::Callbacks> {
     pub screen: Screen,
     pub callbacks: CB,
-    /// Printable ASCII characters that have been parsed but not drawn yet.
-    /// Always empty outside of `Parser::process`, and flushed before any
+    /// Printable characters (not U+FFFD) that have been parsed but not drawn
+    /// yet. Always empty outside of `Parser::process`, and flushed before any
     /// other event is handled, so nothing can observe the delay.
-    pending: [u8; PENDING_ASCII],
+    pending: [char; PENDING_CHARS],
     pending_len: usize,
 }
 
@@ -1105,23 +1104,23 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
         Self {
             screen,
             callbacks,
-            pending: [0; PENDING_ASCII],
+            pending: ['\0'; PENDING_CHARS],
             pending_len: 0,
         }
     }
 
-    /// Queues a printable ASCII character (`0x20..=0x7e`) to be drawn.
+    /// Queues a printable character to be drawn.
     #[inline]
-    pub(crate) fn queue_ascii(&mut self, b: u8) {
-        if self.pending_len == PENDING_ASCII {
+    pub(crate) fn queue_char(&mut self, c: char) {
+        if self.pending_len == PENDING_CHARS {
             self.flush_pending();
         }
-        self.pending[self.pending_len] = b;
+        self.pending[self.pending_len] = c;
         self.pending_len += 1;
     }
 
-    /// Draws the queued printable ASCII characters. Equivalent to calling
-    /// [`Self::text`] for each of them in turn.
+    /// Draws the queued characters. Equivalent to calling [`Self::text`] for
+    /// each of them in turn.
     #[inline]
     pub(crate) fn flush_pending(&mut self) {
         if self.pending_len == 0 {
@@ -1149,11 +1148,11 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
         let mut i = 0;
         while i < len {
             // draw as much as possible in one go...
-            i += self.screen.text_ascii_run(&self.pending[i..len]);
+            i += self.screen.text_run(&self.pending[i..len]);
             // ...and anything that needs wrapping or wide character
             // handling one at a time
             if i < len {
-                let c = char::from(self.pending[i]);
+                let c = self.pending[i];
                 self.text(c);
                 i += 1;
             }

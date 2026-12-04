@@ -9,6 +9,11 @@ pub struct Row {
     /// `>= dirty` is blank (`Cell::is_default`). Lets `reset` and trimming
     /// touch only the part of the row that has been written to.
     dirty: usize,
+    /// Set on screen rows that were moved into the scrollback at full width
+    /// where the scrollback used to store a trimmed copy; cleared when the
+    /// row is grown back to full width (as the trimmed copy would have been).
+    /// Lets the few places where that difference is observable trim first.
+    pending_trim: bool,
 }
 
 impl Row {
@@ -17,6 +22,7 @@ impl Row {
             cells: vec![crate::Cell::new(); usize::from(cols)],
             wrapped: false,
             dirty: 0,
+            pending_trim: false,
         }
     }
 
@@ -110,37 +116,61 @@ impl Row {
         true
     }
 
-    /// Draws printable ASCII characters starting at `col`, like calling
-    /// [`Self::put_narrow`] for each of them, stopping at the end of the row
-    /// or at the first one that `put_narrow` would refuse. Returns how many
-    /// were drawn.
+    /// Draws characters starting at `col`, exactly like calling
+    /// [`Self::put_narrow`] or [`Self::put_wide`] (depending on the width)
+    /// for each of them in turn with the cursor moving along, as long as
+    /// they fit in the first `cols` columns. Stops at the first character
+    /// that isn't narrow or wide or that those would refuse. Returns how many
+    /// characters were drawn and the column after them.
     #[inline]
-    pub fn put_ascii_run(
+    pub fn put_run(
         &mut self,
         col: usize,
-        bytes: &[u8],
+        cols: usize,
+        chars: &[char],
         attrs: crate::attrs::Attrs,
-    ) -> usize {
-        if col >= self.cells.len()
-            || (col > 0 && self.cells[col - 1].is_wide())
-        {
-            return 0;
+    ) -> (usize, usize) {
+        let start = col;
+        let cells = &mut self.cells[..];
+        let limit = cols.min(cells.len());
+        let mut col = col;
+        let mut n = 0;
+        for &c in chars {
+            let wide = if c.is_ascii() {
+                false
+            } else {
+                match crate::screen::char_width(c) {
+                    Some(1) => false,
+                    Some(2) => true,
+                    _ => break,
+                }
+            };
+            let end = col + 1 + usize::from(wide);
+            if end > limit
+                || cells[col].is_wide()
+                || (col > 0 && cells[col - 1].is_wide())
+            {
+                break;
+            }
+            if wide {
+                if cells[col + 1].is_wide() {
+                    break;
+                }
+                cells[col].set_wide_char(c, attrs);
+                cells[col + 1].set_continuation();
+            } else if c.is_ascii() {
+                #[allow(clippy::cast_possible_truncation)]
+                cells[col].set_ascii(c as u8, attrs);
+            } else {
+                cells[col].set_narrow(c, attrs);
+            }
+            col = end;
+            n += 1;
         }
-        let end = (col + bytes.len()).min(self.cells.len());
-        let target = &mut self.cells[col..end];
-        // cells we write are narrow, so only the target cell itself being
-        // wide can stop the run after the first one
-        let n = target
-            .iter()
-            .position(crate::Cell::is_wide)
-            .unwrap_or(target.len());
-        for (cell, &b) in target[..n].iter_mut().zip(bytes) {
-            cell.set_ascii(b, attrs);
+        if col > start {
+            self.dirty = self.dirty.max(col);
         }
-        if n > 0 {
-            self.dirty = self.dirty.max(col + n);
-        }
-        n
+        (n, col)
     }
 
     /// Inserts empty cells without changing the size of the row.
@@ -240,6 +270,7 @@ impl Row {
     /// Keeps the `wrapped` flag: this pads a trimmed scrollback row back out
     /// to the grid width, and the text still continues on the next row.
     pub fn grow(&mut self, len: u16, cell: crate::Cell) {
+        self.pending_trim = false;
         if self.cells.len() < usize::from(len) {
             let wrapped = self.wrapped;
             self.grow_unchecked(len, cell);
@@ -264,6 +295,7 @@ impl Row {
         let used = self.used_len();
         self.cells.truncate(used);
         self.dirty = used;
+        self.pending_trim = false;
         self.cells.shrink_to_fit();
     }
 
@@ -282,10 +314,26 @@ impl Row {
         dirty.len() - dirty.iter().rev().take_while(|c| c.is_default()).count()
     }
 
+    /// Marks a screen row that is moved into the scrollback as is, where it
+    /// used to be trimmed (see `pending_trim`).
+    pub fn into_scrollback(mut self) -> Self {
+        self.pending_trim = true;
+        self
+    }
+
+    /// Trims the row if it would have been stored trimmed in the scrollback
+    /// (see `pending_trim`).
+    pub fn trim_if_pending(&mut self) {
+        if self.pending_trim {
+            self.trim();
+        }
+    }
+
     /// Turns a row evicted from the scrollback into a blank screen row of
     /// width `cols`, like `Row::new(cols)` but reusing the allocation.
     pub fn recycle(&mut self, cols: u16) {
         self.reset();
+        self.pending_trim = false;
         let cols = usize::from(cols);
         if self.cells.len() != cols {
             // all cells are blank after the reset
@@ -320,6 +368,7 @@ impl Row {
             cells,
             wrapped: self.wrapped,
             dirty: used,
+            pending_trim: false,
         };
         if self.cells.len() == usize::from(cols) {
             self.cells[..used].fill(crate::Cell::new());
@@ -340,6 +389,7 @@ impl Row {
             cells,
             wrapped,
             dirty,
+            pending_trim: false,
         }
     }
 
