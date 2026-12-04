@@ -282,6 +282,17 @@ impl Row {
         dirty.len() - dirty.iter().rev().take_while(|c| c.is_default()).count()
     }
 
+    /// Turns a row evicted from the scrollback into a blank screen row of
+    /// width `cols`, like `Row::new(cols)` but reusing the allocation.
+    pub fn recycle(&mut self, cols: u16) {
+        self.reset();
+        let cols = usize::from(cols);
+        if self.cells.len() != cols {
+            // all cells are blank after the reset
+            self.cells.resize(cols, crate::Cell::new());
+        }
+    }
+
     /// Equivalent to `trim()`-ing the row, moving it into the scrollback and
     /// replacing it with `Row::new(cols)`, but without allocating a full-width
     /// row: only the used prefix is copied out, and only that prefix needs to

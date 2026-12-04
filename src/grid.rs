@@ -6,7 +6,9 @@ pub struct Grid {
     size: Size,
     pos: Pos,
     saved_pos: Pos,
-    rows: Vec<crate::row::Row>,
+    /// The screen rows. A ring buffer, so that scrolling the whole screen
+    /// only has to move rows between the ends of it and the scrollback.
+    rows: alloc::collections::VecDeque<crate::row::Row>,
     scroll_top: u16,
     scroll_bottom: u16,
     origin_mode: bool,
@@ -45,7 +47,7 @@ impl Grid {
             size,
             pos: Pos::default(),
             saved_pos: Pos::default(),
-            rows: Vec::new(),
+            rows: alloc::collections::VecDeque::new(),
             scroll_top: 0,
             scroll_bottom: size.rows() - 1,
             origin_mode: false,
@@ -130,13 +132,27 @@ impl Grid {
             // an unbounded terminal would have.
             let num_pulled_blank =
                 usize::from(num_pulled) - num_pulled_scrollback;
-            let pulled =
+            let pulled: Vec<crate::row::Row> =
                 core::iter::repeat_with(new_row)
                     .take(num_pulled_blank)
-                    .chain(scrollback.rows.drain(
-                        scrollback.rows.len() - num_pulled_scrollback..,
-                    ));
-            self.rows.splice(0..0, pulled);
+                    .chain(
+                        scrollback
+                            .rows
+                            .drain(
+                                scrollback.rows.len() - num_pulled_scrollback..,
+                            )
+                            .map(|mut row| {
+                                // scrollback rows are kept at full width;
+                                // trim them like they used to be stored, so
+                                // that `resize` below treats them the same
+                                row.trim();
+                                row
+                            }),
+                    )
+                    .collect();
+            for row in pulled.into_iter().rev() {
+                self.rows.push_front(row);
+            }
             self.rows.resize_with(size.rows().into(), new_row);
             scrollback.unbounded_len -= usize::from(num_pulled);
             num_pulled
@@ -145,7 +161,7 @@ impl Grid {
             0
         };
 
-        if let Some(row) = self.rows.last_mut() {
+        if let Some(row) = self.rows.back_mut() {
             // The last row is maintained to always be a valid row
             row.wrap(false);
         }
@@ -306,8 +322,8 @@ impl Grid {
         scrollback.unbounded_len = lost + top;
         scrollback.offset = 0;
         self.scrollback = Some(scrollback);
-        self.rows = screen;
-        if let Some(row) = self.rows.last_mut() {
+        self.rows = screen.into();
+        if let Some(row) = self.rows.back_mut() {
             // The last row is maintained to always be a valid row
             row.wrap(false);
         }
@@ -381,14 +397,14 @@ impl Grid {
     }
 
     pub fn drawing_row(&self, row: u16) -> Option<&crate::row::Row> {
-        self.drawing_rows().nth(usize::from(row))
+        self.rows.get(usize::from(row))
     }
 
     pub fn drawing_row_mut(
         &mut self,
         row: u16,
     ) -> Option<&mut crate::row::Row> {
-        self.drawing_rows_mut().nth(usize::from(row))
+        self.rows.get_mut(usize::from(row))
     }
 
     pub fn current_row_mut(&mut self) -> &mut crate::row::Row {
@@ -880,7 +896,7 @@ impl Grid {
         if !(self.scroll_top..=self.scroll_bottom).contains(&self.pos.row) {
             return;
         }
-        let between = &mut self.rows
+        let between = &mut self.rows.make_contiguous()
             [usize::from(self.pos.row)..=usize::from(self.scroll_bottom)];
         let num_between = between.len();
         let num_removed = usize::from(count).min(num_between);
@@ -896,7 +912,7 @@ impl Grid {
         if !(self.scroll_top..=self.scroll_bottom).contains(&self.pos.row) {
             return;
         }
-        let between = &mut self.rows
+        let between = &mut self.rows.make_contiguous()
             [usize::from(self.pos.row)..=usize::from(self.scroll_bottom)];
         let num_between = between.len();
         let num_removed = usize::from(count).min(num_between);
@@ -910,10 +926,17 @@ impl Grid {
     where
         F: FnMut(&crate::row::Row),
     {
+        if self.scroll_top == 0
+            && usize::from(self.scroll_bottom) + 1 == self.rows.len()
+        {
+            self.scroll_up_screen(count, on_row);
+            return;
+        }
+
         // This can be true even when `self.scrollback` is `None`; it controls
         // whether we call the `on_row` callback.
         let scrollback_enabled = self.scroll_top == 0;
-        let between = &mut self.rows
+        let between = &mut self.rows.make_contiguous()
             [usize::from(self.scroll_top)..=usize::from(self.scroll_bottom)];
         let num_between = between.len();
         let count = usize::from(count).min(num_between);
@@ -992,11 +1015,92 @@ impl Grid {
         between.rotate_left(num_removed);
     }
 
+    /// [`Self::scroll_up`] when the scroll region is the whole screen: rows
+    /// move from the front of the screen ring buffer to the back of the
+    /// scrollback, and the rows evicted from the scrollback are cleared and
+    /// reused as the new rows at the bottom of the screen. Nothing is copied
+    /// or allocated once the scrollback is full.
+    ///
+    /// Behaves exactly like the general path, except that rows are stored in
+    /// the scrollback at full width instead of trimmed (which nothing can
+    /// observe: trailing blank cells are never written out, and rows taken
+    /// back out of the scrollback are trimmed where it matters).
+    fn scroll_up_screen<F>(&mut self, count: u16, mut on_row: F)
+    where
+        F: FnMut(&crate::row::Row),
+    {
+        let num_removed = usize::from(count).min(self.rows.len());
+        let cols = self.size.cols();
+        let Some(scrollback) = self.scrollback.as_mut() else {
+            for _ in 0..num_removed {
+                let mut row = self.rows.pop_front().unwrap();
+                on_row(&row);
+                row.reset();
+                self.rows.push_back(row);
+            }
+            return;
+        };
+
+        scrollback.unbounded_len =
+            scrollback.unbounded_len.saturating_add(num_removed);
+        // Number of rows that will be pushed to the scrollback.
+        let num_pushed = num_removed.min(scrollback.capacity);
+        // Number of rows that fall off the front of the scrollback.
+        let scrollback_overflow = (scrollback.rows.len() + num_pushed)
+            .saturating_sub(scrollback.capacity);
+        // Number of rows that will simply be reset rather than pushed to the
+        // scrollback.
+        let num_reset = num_removed - num_pushed;
+
+        if num_reset == 0 {
+            // The evicted rows are the same ones, reported to `on_row` in the
+            // same order, as with draining them up front.
+            let mut to_evict = scrollback_overflow;
+            for _ in 0..num_removed {
+                let row = self.rows.pop_front().unwrap();
+                let new_row = if to_evict > 0 {
+                    to_evict -= 1;
+                    let mut old = scrollback.rows.pop_front().unwrap();
+                    on_row(&old);
+                    old.recycle(cols);
+                    old
+                } else {
+                    crate::row::Row::new(cols)
+                };
+                scrollback.rows.push_back(row);
+                self.rows.push_back(new_row);
+            }
+        } else {
+            for row in scrollback.rows.drain(0..scrollback_overflow) {
+                on_row(&row);
+            }
+            for _ in 0..num_reset {
+                let mut row = self.rows.pop_front().unwrap();
+                on_row(&row);
+                row.reset();
+                self.rows.push_back(row);
+            }
+            for _ in num_reset..num_removed {
+                let row = self.rows.pop_front().unwrap();
+                scrollback.rows.push_back(row);
+                self.rows.push_back(crate::row::Row::new(cols));
+            }
+        }
+
+        if scrollback.offset > 0 {
+            scrollback.offset = scrollback
+                .offset
+                .saturating_add(num_removed)
+                .min(scrollback.rows.len());
+        }
+        Self::grow_visible_scrollback(scrollback, self.size);
+    }
+
     pub fn scroll_down(&mut self, count: u16) {
         if count == 0 {
             return;
         }
-        let between = &mut self.rows
+        let between = &mut self.rows.make_contiguous()
             [usize::from(self.scroll_top)..=usize::from(self.scroll_bottom)];
         let num_between = between.len();
         let num_removed = usize::from(count).min(num_between);
