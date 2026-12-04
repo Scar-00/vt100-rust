@@ -138,30 +138,32 @@ impl Row {
         let mut col = col;
         let mut i = 0;
         let mut last = None;
-        'text: while i < bytes.len() {
+        while i < bytes.len() {
             if col >= limit || (col > 0 && cells[col - 1].is_wide()) {
                 break;
             }
             let b = bytes[i];
             if b.is_ascii() {
-                // tight loop over a run of printable ASCII: after the first
-                // one, the previous cell is always one just written (narrow)
-                let run = bytes[i..]
-                    .iter()
-                    .take(limit - col)
-                    .take_while(|b| (0x20..0x7f).contains(*b));
-                for &b in run {
-                    let cell = &mut cells[col];
-                    if cell.is_wide() {
-                        break 'text;
+                // tight loop over a run of printable ASCII, as far as it
+                // fits in the row: after the first one, the previous cell is
+                // always one just written (narrow), so only a wide target
+                // cell can stop it
+                let mut n = 0;
+                for (cell, &b) in cells[col..limit].iter_mut().zip(&bytes[i..]) {
+                    if !(0x20..0x7f).contains(&b) || cell.is_wide() {
+                        break;
                     }
                     cell.set_ascii(b, attrs);
-                    last = Some(char::from(b));
-                    col += 1;
-                    i += 1;
+                    n += 1;
                 }
-                if bytes.get(i).is_some_and(u8::is_ascii) {
-                    // a control character or DEL, or the end of the row
+                if n > 0 {
+                    last = Some(char::from(bytes[i + n - 1]));
+                    col += n;
+                    i += n;
+                }
+                if n == 0 || bytes.get(i).is_some_and(u8::is_ascii) {
+                    // a wide cell, a control character or DEL, or the end of
+                    // the row
                     break;
                 }
                 continue;
