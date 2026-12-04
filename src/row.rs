@@ -232,16 +232,19 @@ impl Row {
     /// for the copy when it is large enough and not wastefully large.
     pub fn take_trimmed(&mut self, cols: u16, recycle: Option<Self>) -> Self {
         let used = self.used_len();
+        // Capacities are rounded up so that a recycled row can usually hold
+        // the next line even if that one is slightly longer.
+        const ROUND: usize = 16;
         let mut cells = match recycle {
             Some(row)
                 if row.cells.capacity() >= used
-                    && row.cells.capacity() <= used * 2 + 8 =>
+                    && row.cells.capacity() <= used * 2 + ROUND =>
             {
                 let mut cells = row.cells;
                 cells.clear();
                 cells
             }
-            _ => Vec::with_capacity(used),
+            _ => Vec::with_capacity(used.next_multiple_of(ROUND)),
         };
         cells.extend_from_slice(&self.cells[..used]);
         let trimmed = Self {
