@@ -5,6 +5,10 @@ use alloc::{string::String, vec::Vec};
 pub struct Row {
     cells: Vec<crate::Cell>,
     wrapped: bool,
+    /// Upper bound on the extent of non-blank cells: every cell at an index
+    /// `>= dirty` is blank (`Cell::is_default`). Lets `reset` and trimming
+    /// touch only the part of the row that has been written to.
+    dirty: usize,
 }
 
 impl Row {
@@ -12,6 +16,7 @@ impl Row {
         Self {
             cells: vec![crate::Cell::new(); usize::from(cols)],
             wrapped: false,
+            dirty: 0,
         }
     }
 
@@ -27,11 +32,19 @@ impl Row {
         for cell in &mut self.cells {
             cell.clear(attrs);
         }
+        self.dirty = if attrs == crate::attrs::Attrs::new() {
+            0
+        } else {
+            self.cells.len()
+        };
         self.wrapped = false;
     }
 
     pub fn reset(&mut self) {
-        self.cells.fill(crate::Cell::new());
+        // everything from `dirty` on is blank already
+        self.debug_check_dirty();
+        self.cells[..self.dirty].fill(crate::Cell::new());
+        self.dirty = 0;
         self.wrapped = false;
     }
 
@@ -44,7 +57,11 @@ impl Row {
     }
 
     pub fn get_mut(&mut self, col: u16) -> Option<&mut crate::Cell> {
-        self.cells.get_mut(usize::from(col))
+        let col = usize::from(col);
+        if col < self.cells.len() {
+            self.dirty = self.dirty.max(col + 1);
+        }
+        self.cells.get_mut(col)
     }
 
     /// Fast path for drawing a narrow character at `col` when no wide
@@ -64,6 +81,7 @@ impl Row {
             return false;
         }
         self.cells[col].set_narrow(c, attrs);
+        self.dirty = self.dirty.max(col + 1);
         true
     }
 
@@ -89,6 +107,8 @@ impl Row {
             is_wc
         });
 
+        // cells shift right by `count` (and fall off the end)
+        self.dirty = (self.dirty + count).min(self.cells.len());
         let slice = &mut self.cells[usize::from(i)..];
         slice.rotate_right(count);
         slice[..count].fill(crate::Cell::new());
@@ -123,6 +143,7 @@ impl Row {
         let wide = self.cells[usize::from(i)].is_wide();
         self.clear_wide(i);
         self.cells[usize::from(i)].clear(attrs);
+        self.dirty = self.dirty.max(usize::from(i) + 1);
         // `wide` is captured pre-erase on purpose: a 2-wide char occupies the
         // logical last column at cols() - 2. saturating_sub guards the
         // degenerate case of an orphaned wide cell in a one-column row, where
@@ -134,6 +155,7 @@ impl Row {
 
     pub fn truncate(&mut self, len: u16) {
         self.cells.truncate(usize::from(len));
+        self.dirty = self.dirty.min(self.cells.len());
         self.set_truncated();
     }
 
@@ -148,6 +170,9 @@ impl Row {
 
     fn grow_unchecked(&mut self, len: u16, cell: crate::Cell) {
         debug_assert!(self.cells.len() < usize::from(len));
+        if !cell.is_default() {
+            self.dirty = usize::from(len);
+        }
         self.cells.resize(len.into(), cell);
         self.wrapped = false;
     }
@@ -178,14 +203,25 @@ impl Row {
 
     /// Trims trailing blank cells from the row.
     pub fn trim(&mut self) {
-        let excess = self
-            .cells
-            .iter()
-            .rev()
-            .take_while(|c| c.is_default())
-            .count();
-        self.cells.truncate(self.cells.len() - excess);
+        let used = self.used_len();
+        self.cells.truncate(used);
+        self.dirty = used;
         self.cells.shrink_to_fit();
+    }
+
+    #[inline]
+    fn debug_check_dirty(&self) {
+        debug_assert!(self.dirty <= self.cells.len());
+        debug_assert!(
+            self.cells[self.dirty..].iter().all(crate::Cell::is_default)
+        );
+    }
+
+    /// Length of the row without its trailing blank cells.
+    fn used_len(&self) -> usize {
+        self.debug_check_dirty();
+        let dirty = &self.cells[..self.dirty];
+        dirty.len() - dirty.iter().rev().take_while(|c| c.is_default()).count()
     }
 
     /// Equivalent to `trim()`-ing the row, moving it into the scrollback and
@@ -193,14 +229,15 @@ impl Row {
     /// row: only the used prefix is copied out, and only that prefix needs to
     /// be reset (the rest is already blank, by definition of "trailing").
     pub fn take_trimmed(&mut self, cols: u16) -> Self {
-        let used = self.cells.len()
-            - self.cells.iter().rev().take_while(|c| c.is_default()).count();
+        let used = self.used_len();
         let trimmed = Self {
             cells: self.cells[..used].to_vec(),
             wrapped: self.wrapped,
+            dirty: used,
         };
         if self.cells.len() == usize::from(cols) {
             self.cells[..used].fill(crate::Cell::new());
+            self.dirty = 0;
             self.wrapped = false;
         } else {
             *self = Self::new(cols);
@@ -212,7 +249,12 @@ impl Row {
     /// than the grid, like a trimmed scrollback row; screen rows have to be
     /// grown to the full width.
     pub fn from_cells(cells: Vec<crate::Cell>, wrapped: bool) -> Self {
-        Self { cells, wrapped }
+        let dirty = cells.len();
+        Self {
+            cells,
+            wrapped,
+            dirty,
+        }
     }
 
     /// Takes the cells out of the row, for reflow.
