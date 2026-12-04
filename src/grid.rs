@@ -243,7 +243,7 @@ impl Grid {
                     .and_then(|(_, next)| next.get(0))
                     .is_some_and(crate::Cell::is_wide);
                 if next_starts_wide
-                    && cells.last() == Some(&crate::cell::Cell::DEFAULT)
+                    && cells.last().is_some_and(crate::cell::Cell::is_default)
                 {
                     cells.pop();
                 }
@@ -251,7 +251,7 @@ impl Grid {
                 cells.truncate(old_cols);
                 let content = cells
                     .iter()
-                    .rposition(|c| *c != crate::cell::Cell::DEFAULT)
+                    .rposition(|c| !c.is_default())
                     .map_or(0, |last| last + 1);
                 cells.truncate(content);
             }

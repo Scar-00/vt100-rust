@@ -40,6 +40,13 @@ impl Cell {
         }
     }
 
+    /// Equivalent to `*self == Self::DEFAULT`, without the generic
+    /// comparison (which calls `memcmp` for the contents slice).
+    #[inline]
+    pub(crate) fn is_default(&self) -> bool {
+        self.len == 0 && self.attrs == crate::attrs::Attrs::new()
+    }
+
     fn len(&self) -> usize {
         usize::from(self.len & LEN_BITS)
     }

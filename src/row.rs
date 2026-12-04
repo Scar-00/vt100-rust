@@ -162,7 +162,7 @@ impl Row {
             .cells
             .iter()
             .rev()
-            .take_while(|c| **c == crate::cell::Cell::DEFAULT)
+            .take_while(|c| c.is_default())
             .count();
         self.cells.truncate(self.cells.len() - excess);
         self.cells.shrink_to_fit();
@@ -184,7 +184,7 @@ impl Row {
     /// the next row.
     pub fn is_blank(&self) -> bool {
         !self.wrapped
-            && self.cells.iter().all(|c| *c == crate::cell::Cell::DEFAULT)
+            && self.cells.iter().all(crate::cell::Cell::is_default)
     }
 
     pub fn wrap(&mut self, wrap: bool) {
@@ -282,7 +282,7 @@ impl Row {
         let mut prev_attrs = prev_attrs.unwrap_or_default();
 
         let first_cell = &self.cells[usize::from(start)];
-        if wrapping && first_cell == &crate::cell::Cell::DEFAULT {
+        if wrapping && first_cell.is_default() {
             let default_attrs = crate::cell::Cell::DEFAULT.attrs();
             if prev_attrs != *default_attrs {
                 default_attrs.write_escape_code_diff(contents, &prev_attrs);
@@ -341,7 +341,7 @@ impl Row {
                 }
             }
 
-            if *cell != crate::cell::Cell::DEFAULT {
+            if !cell.is_default() {
                 let attrs = cell.attrs();
                 if cell.has_contents() {
                     if pos != prev_pos {
@@ -411,7 +411,7 @@ impl Row {
             }
             prev_was_wide = cell.is_wide();
 
-            if *cell == crate::cell::Cell::DEFAULT {
+            if cell.is_default() {
                 num_empty += 1;
                 continue;
             }
