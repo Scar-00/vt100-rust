@@ -888,7 +888,7 @@ impl Screen {
         let done = if c.is_ascii() {
             !c.is_ascii_control() && self.grid_mut().put_narrow(c, attrs)
         } else {
-            match c.width() {
+            match char_width(c) {
                 Some(1) => self.grid_mut().put_narrow(c, attrs),
                 Some(2) => self.grid_mut().put_wide(c, attrs),
                 _ => false,
@@ -1060,6 +1060,35 @@ impl Screen {
 /// Number of printable ASCII characters that are queued up before they are
 /// drawn as a run.
 const PENDING_ASCII: usize = 128;
+
+/// `c.width()`, with the most common blocks of non-ASCII text answered
+/// without the table lookup. Every code point in these ranges is checked
+/// against `unicode_width` by the `char_width_matches_unicode_width` test.
+#[inline]
+fn char_width(c: char) -> Option<usize> {
+    match u32::from(c) {
+        // Latin-1 letters and symbols (skipping the soft hyphen)
+        0xa0..=0xac | 0xae..=0xff
+        // box drawing and block elements
+        | 0x2500..=0x259f => Some(1),
+        // hiragana, katakana, CJK unified ideographs, hangul syllables
+        0x3041..=0x3096 | 0x30a1..=0x30fa | 0x4e00..=0x9fff | 0xac00..=0xd7a3 => {
+            Some(2)
+        }
+        _ => c.width(),
+    }
+}
+
+#[cfg(test)]
+mod char_width_tests {
+    #[test]
+    fn char_width_matches_unicode_width() {
+        use unicode_width::UnicodeWidthChar as _;
+        for c in (0..=0x10ffff).filter_map(char::from_u32) {
+            assert_eq!(super::char_width(c), c.width(), "{c:?}");
+        }
+    }
+}
 
 pub struct WrappedScreen<CB: crate::Callbacks> {
     pub screen: Screen,
