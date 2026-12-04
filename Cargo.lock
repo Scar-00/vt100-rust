@@ -340,7 +340,7 @@ dependencies = [
 [[package]]
 name = "vte"
 version = "0.15.0"
-source = "git+https://github.com/Scar-00/vte?branch=print-runs#83169dc3f29922dd5124feb3c99f44224ce51703"
+source = "git+https://github.com/Scar-00/vte?branch=print-runs#15956624daf0bb6d7c3569d8f229419ae7bec8dd"
 dependencies = [
  "arrayvec",
  "memchr",
