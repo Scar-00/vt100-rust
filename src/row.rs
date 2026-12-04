@@ -85,6 +85,31 @@ impl Row {
         true
     }
 
+    /// Fast path for drawing a wide (width 2) character at `col`, when the
+    /// character fits in the row and no existing wide character state is
+    /// involved. Returns `false` (without changing anything) otherwise.
+    #[inline]
+    pub fn put_wide(
+        &mut self,
+        col: usize,
+        c: char,
+        attrs: crate::attrs::Attrs,
+    ) -> bool {
+        if col + 1 >= self.cells.len() {
+            return false;
+        }
+        if self.cells[col].is_wide()
+            || self.cells[col + 1].is_wide()
+            || (col > 0 && self.cells[col - 1].is_wide())
+        {
+            return false;
+        }
+        self.cells[col].set_wide_char(c, attrs);
+        self.cells[col + 1].set_continuation();
+        self.dirty = self.dirty.max(col + 2);
+        true
+    }
+
     /// Inserts empty cells without changing the size of the row.
     ///
     /// Cells at the end are dropped.

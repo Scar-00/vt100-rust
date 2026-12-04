@@ -430,6 +430,24 @@ impl Grid {
         }
     }
 
+    /// Like [`Self::put_narrow`], for a wide (width 2) character that fits
+    /// in the rest of the row.
+    #[inline]
+    pub fn put_wide(&mut self, c: char, attrs: crate::attrs::Attrs) -> bool {
+        if self.pos.col + 2 > self.size.cols() {
+            return false;
+        }
+        let Some(row) = self.rows.get_mut(usize::from(self.pos.row)) else {
+            return false;
+        };
+        if row.put_wide(usize::from(self.pos.col), c, attrs) {
+            self.pos.col += 2;
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn scrollback_capacity(&self) -> usize {
         self.scrollback.as_ref().map_or(0, |s| s.capacity)
     }

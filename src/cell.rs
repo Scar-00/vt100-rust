@@ -81,6 +81,25 @@ impl Cell {
         self.attrs = a;
     }
 
+    /// Same as `set(c, a)` for a character whose width is known to be 2.
+    #[inline]
+    pub(crate) fn set_wide_char(&mut self, c: char, a: crate::attrs::Attrs) {
+        let n = c.encode_utf8(&mut self.contents).len();
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            self.len = n as u8 | IS_WIDE;
+        }
+        self.attrs = a;
+    }
+
+    /// Turns the cell into the second half of a wide character, like
+    /// `clear(Attrs::default())` followed by `set_wide_continuation(true)`.
+    #[inline]
+    pub(crate) fn set_continuation(&mut self) {
+        self.len = IS_WIDE_CONTINUATION;
+        self.attrs = crate::attrs::Attrs::new();
+    }
+
     pub(crate) fn append(&mut self, c: char) {
         let len = self.len();
         if len >= CONTENT_BYTES - 4 {

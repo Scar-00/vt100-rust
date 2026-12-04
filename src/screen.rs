@@ -879,26 +879,25 @@ impl Screen {
         Some(width)
     }
 
-    /// Fast path of [`WrappedScreen::text`] for narrow characters drawn
-    /// inside the row, with no wrapping or wide character state involved.
-    /// Returns `false` without changing anything otherwise.
+    /// Fast path of [`WrappedScreen::text`] for narrow and wide characters
+    /// drawn inside the row, with no wrapping or existing wide character
+    /// state involved. Returns `false` without changing anything otherwise.
     #[inline]
-    fn text_narrow_fast(&mut self, c: char) -> bool {
-        let narrow = if c.is_ascii() {
-            !c.is_ascii_control()
-        } else {
-            c.width() == Some(1)
-        };
-        if !narrow {
-            return false;
-        }
+    fn text_fast(&mut self, c: char) -> bool {
         let attrs = self.attrs;
-        if self.grid_mut().put_narrow(c, attrs) {
-            self.last_char = Some(c);
-            true
+        let done = if c.is_ascii() {
+            !c.is_ascii_control() && self.grid_mut().put_narrow(c, attrs)
         } else {
-            false
+            match c.width() {
+                Some(1) => self.grid_mut().put_narrow(c, attrs),
+                Some(2) => self.grid_mut().put_wide(c, attrs),
+                _ => false,
+            }
+        };
+        if done {
+            self.last_char = Some(c);
         }
+        done
     }
 
     // if this is the initial codepoint in a new cell, we need to determine
@@ -1087,7 +1086,7 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
         );
     }
 
-    /// Fast path for printable ASCII; see [`Screen::text_narrow_fast`].
+    /// Fast path for printable ASCII; see [`Screen::text_fast`].
     #[inline(always)]
     pub(crate) fn text_ascii_fast(&mut self, c: char) -> bool {
         debug_assert!(c.is_ascii() && !c.is_ascii_control());
@@ -1101,7 +1100,7 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
     }
 
     pub fn text(&mut self, c: char) {
-        if self.screen.text_narrow_fast(c) {
+        if self.screen.text_fast(c) {
             return;
         }
         let screen = &mut self.screen;
