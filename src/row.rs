@@ -49,7 +49,7 @@ impl Row {
     pub fn reset(&mut self) {
         // everything from `dirty` on is blank already
         self.debug_check_dirty();
-        self.cells[..self.dirty].fill(crate::Cell::new());
+        clear_cells(&mut self.cells[..self.dirty]);
         self.dirty = 0;
         self.wrapped = false;
     }
@@ -227,7 +227,7 @@ impl Row {
         self.dirty = (self.dirty + count).min(self.cells.len());
         let slice = &mut self.cells[usize::from(i)..];
         slice.rotate_right(count);
-        slice[..count].fill(crate::Cell::new());
+        clear_cells(&mut slice[..count]);
         if is_wide_continuation {
             self.get_mut(i).unwrap().set_wide_continuation(true);
         }
@@ -251,7 +251,7 @@ impl Row {
 
         let count = usize::from(range.end - range.start);
         let slice = &mut self.cells[usize::from(range.start)..];
-        slice[..count].fill(crate::Cell::new());
+        clear_cells(&mut slice[..count]);
         slice.rotate_left(count);
     }
 
@@ -399,7 +399,7 @@ impl Row {
             pending_trim: false,
         };
         if self.cells.len() == usize::from(cols) {
-            self.cells[..used].fill(crate::Cell::new());
+            clear_cells(&mut self.cells[..used]);
             self.dirty = 0;
             self.wrapped = false;
         } else {
@@ -893,5 +893,15 @@ mod tests {
         let cell = row.get(0).unwrap();
         assert!(!cell.is_wide(), "erased cell must no longer be wide");
         assert!(!cell.has_contents(), "erased cell must be empty");
+    }
+}
+
+/// Resets cells to blank. Assigning a constant (rather than `fill`, which
+/// clones cell by cell since `Cell` isn't `Copy`) compiles to plain wide
+/// stores.
+#[inline]
+fn clear_cells(cells: &mut [crate::Cell]) {
+    for cell in cells {
+        *cell = crate::Cell::DEFAULT;
     }
 }
