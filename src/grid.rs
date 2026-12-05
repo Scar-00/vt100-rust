@@ -388,7 +388,20 @@ impl Grid {
     }
 
     pub fn visible_row(&self, row: u16) -> Option<&crate::row::Row> {
-        self.visible_rows().nth(usize::from(row))
+        // Indexed directly rather than through `visible_rows`, whose
+        // flattened chain walks every row above this one: renderers call
+        // this once per cell.
+        let row = usize::from(row);
+        if row >= self.rows.len() {
+            return None;
+        }
+        match &self.scrollback {
+            Some(scrollback) if row < scrollback.offset => scrollback
+                .rows
+                .get(scrollback.rows.len() - scrollback.offset + row),
+            Some(scrollback) => self.rows.get(row - scrollback.offset),
+            None => self.rows.get(row),
+        }
     }
 
     pub fn drawing_row(&self, row: u16) -> Option<&crate::row::Row> {

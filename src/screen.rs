@@ -670,6 +670,15 @@ impl Screen {
         self.grid().visible_cell(crate::grid::Pos { row, col })
     }
 
+    /// Returns the cells of visible row `row`, left to right, if the row
+    /// exists. The same cells as [`Screen::cell`] with columns `0..`, for
+    /// walking a whole row without looking the row up for every cell. Rows
+    /// scrolled back into view may be shorter than the screen is wide.
+    #[must_use]
+    pub fn row_cells(&self, row: u16) -> Option<&[crate::Cell]> {
+        self.grid().visible_row(row).map(crate::row::Row::as_slice)
+    }
+
     /// Returns whether the text in row `row` should wrap to the next line.
     #[must_use]
     pub fn row_wrapped(&self, row: u16) -> bool {

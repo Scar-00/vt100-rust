@@ -389,3 +389,30 @@ fn resize_truncating_wide_char_then_erase_line_does_not_panic() {
     parser.process(b"\x1b[K");
     assert_eq!(helpers::size(parser.screen()), (2, 1));
 }
+
+#[test]
+fn row_cells_match_cell_with_and_without_scrollback() {
+    let mut parser = vt100::Parser::new(
+        core::num::NonZeroU16::new(4).unwrap(),
+        core::num::NonZeroU16::new(10).unwrap(),
+        20,
+    );
+    for i in 0..12 {
+        parser.process(format!("line {i}\r\n").as_bytes());
+    }
+    for offset in [0, 1, 3, 4, 8, 100] {
+        parser.screen_mut().set_scrollback(offset);
+        let screen = parser.screen();
+        for row in 0..5 {
+            let cells = screen.row_cells(row);
+            assert_eq!(cells.is_some(), screen.cell(row, 0).is_some());
+            for col in 0..11 {
+                assert_eq!(
+                    cells.and_then(|cells| cells.get(usize::from(col))),
+                    screen.cell(row, col),
+                    "offset {offset} row {row} col {col}"
+                );
+            }
+        }
+    }
+}
